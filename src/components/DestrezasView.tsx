@@ -47,6 +47,7 @@ export const DestrezasView: React.FC<DestrezasViewProps> = ({ destrezas }) => {
   const [semanaFiltro, setSemanaFiltro] = useState<string>('TODAS');
   const [nombreFiltro, setNombreFiltro] = useState<string>('TODOS');
   const [entrenadorFiltro, setEntrenadorFiltro] = useState<string>('TODOS');
+  const [modoPuestoAprobado, setModoPuestoAprobado] = useState<'puesto' | 'global'>('puesto');
   const [modoMenorTiempo, setModoMenorTiempo] = useState<'puesto' | 'operario'>('puesto');
 
   // Opciones únicas para los 4 filtros solicitados: Año, Semana, Nombre, Entrenador
@@ -170,24 +171,70 @@ export const DestrezasView: React.FC<DestrezasViewProps> = ({ destrezas }) => {
       .sort((a, b) => b.promedio - a.promedio);
   }, [registrosFiltrados]);
 
-  // GRÁFICA 3: Puesto Aprobado (Sí vs No)
+  // GRÁFICA 3: Puesto Aprobado (Calculado por puesto evaluado por operario, no por intento)
   const dataPuestoAprobado = useMemo(() => {
+    // Consolidar primero por (Operario + Puesto) para no duplicar múltiples niveles o intentos
+    const operarioPuestoMap = new Map<
+      string,
+      { operarioKey: string; puesto: string; aprobado: boolean }
+    >();
+
+    registrosFiltrados.forEach((r) => {
+      const operarioKey = (r.codigo || r.nombre || '').trim().toLowerCase();
+      const puesto = (r.puestoDestreza || 'No especificado').trim();
+      const key = `${operarioKey}||${puesto.toLowerCase()}`;
+      const norm = (r.puestoAprobado || '').trim().toLowerCase();
+      const esSi = norm === 'sí' || norm === 'si';
+
+      if (!operarioPuestoMap.has(key)) {
+        operarioPuestoMap.set(key, { operarioKey, puesto, aprobado: esSi });
+      } else if (esSi) {
+        operarioPuestoMap.get(key)!.aprobado = true;
+      }
+    });
+
+    // Agrupar por Puesto de destreza o simulado
+    const porPuestoMap = new Map<
+      string,
+      { puesto: string; aprobados: number; noAprobados: number; total: number }
+    >();
+
     let siCount = 0;
     let noCount = 0;
 
-    registrosFiltrados.forEach((r) => {
-      const norm = (r.puestoAprobado || '').trim().toLowerCase();
-      if (norm === 'sí' || norm === 'si') {
+    operarioPuestoMap.forEach(({ puesto, aprobado }) => {
+      if (aprobado) {
         siCount += 1;
       } else {
         noCount += 1;
       }
+
+      if (!porPuestoMap.has(puesto)) {
+        porPuestoMap.set(puesto, { puesto, aprobados: 0, noAprobados: 0, total: 0 });
+      }
+      const entry = porPuestoMap.get(puesto)!;
+      entry.total += 1;
+      if (aprobado) {
+        entry.aprobados += 1;
+      } else {
+        entry.noAprobados += 1;
+      }
     });
 
+    const porPuesto = Array.from(porPuestoMap.values())
+      .map((item) => ({
+        puesto: item.puesto,
+        aprobados: item.aprobados,
+        noAprobados: item.noAprobados,
+        total: item.total,
+        porcentaje: item.total > 0 ? Math.round((item.aprobados / item.total) * 100) : 0
+      }))
+      .sort((a, b) => b.porcentaje - a.porcentaje || b.aprobados - a.aprobados);
+
     const total = siCount + noCount;
-    const result = [];
+    const items = [];
     if (siCount > 0) {
-      result.push({
+      items.push({
         estado: 'Aprobado (Sí)',
         cantidad: siCount,
         porcentaje: total > 0 ? Math.round((siCount / total) * 100) : 0,
@@ -195,7 +242,7 @@ export const DestrezasView: React.FC<DestrezasViewProps> = ({ destrezas }) => {
       });
     }
     if (noCount > 0) {
-      result.push({
+      items.push({
         estado: 'No aprobado (No)',
         cantidad: noCount,
         porcentaje: total > 0 ? Math.round((noCount / total) * 100) : 0,
@@ -204,7 +251,8 @@ export const DestrezasView: React.FC<DestrezasViewProps> = ({ destrezas }) => {
     }
 
     return {
-      items: result,
+      porPuesto,
+      items,
       total,
       siCount,
       noCount,
@@ -689,61 +737,151 @@ export const DestrezasView: React.FC<DestrezasViewProps> = ({ destrezas }) => {
         {/* GRÁFICA 3: Puesto Aprobado */}
         <div className="bg-white border border-stone-200 rounded-xl shadow-xs overflow-hidden flex flex-col justify-between">
           <div>
-            <div className="bg-[#0a2958] text-white py-2.5 px-4 font-bold text-sm tracking-wide flex items-center justify-between">
-              <span>Puesto Aprobado</span>
-              <span className="text-[11px] font-normal text-stone-200 tabular-nums">
-                {dataPuestoAprobado.tasaAprobacion}% aprobación
+            <div className="bg-[#0a2958] text-white py-2 px-4 font-bold text-sm tracking-wide flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <span>Puesto Aprobado</span>
+                <span className="text-[11px] font-normal text-stone-200 tabular-nums">
+                  {dataPuestoAprobado.tasaAprobacion}% ({dataPuestoAprobado.siCount}/{dataPuestoAprobado.total})
+                </span>
               </span>
+              <div className="flex items-center bg-white/10 rounded-md p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setModoPuestoAprobado('puesto')}
+                  className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                    modoPuestoAprobado === 'puesto'
+                      ? 'bg-white text-[#0a2958] font-bold'
+                      : 'text-white/80 hover:text-white'
+                  }`}
+                >
+                  Por Puesto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModoPuestoAprobado('global')}
+                  className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                    modoPuestoAprobado === 'global'
+                      ? 'bg-white text-[#0a2958] font-bold'
+                      : 'text-white/80 hover:text-white'
+                  }`}
+                >
+                  Sí / No
+                </button>
+              </div>
             </div>
             <div className="p-4">
               <div className="h-72 w-full relative">
-                {dataPuestoAprobado.items.length > 0 ? (
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={dataPuestoAprobado.items}
-                        dataKey="cantidad"
-                        nameKey="estado"
-                        cx="42%"
-                        cy="50%"
-                        innerRadius={52}
-                        outerRadius={92}
-                        paddingAngle={3}
-                        label={({ percent }) =>
-                          percent > 0.03 ? `${Math.round(percent * 100)}%` : ''
-                        }
-                        labelLine={false}
-                      >
-                        {dataPuestoAprobado.items.map((entry, idx) => (
-                          <Cell key={`aprob-cell-${idx}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                      <Tooltip
-                        formatter={(val: any, _name: any, item: any) => [
-                          `${val} registros (${item.payload.porcentaje}%)`,
-                          item.payload.estado
-                        ]}
-                        contentStyle={{
-                          backgroundColor: '#ffffff',
-                          borderRadius: '8px',
-                          border: '1px solid #e7e5e4',
-                          fontSize: '12px'
-                        }}
-                      />
-                      <Legend
+                {dataPuestoAprobado.total > 0 ? (
+                  modoPuestoAprobado === 'puesto' ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
                         layout="vertical"
-                        align="right"
-                        verticalAlign="middle"
-                        iconType="circle"
-                        iconSize={10}
-                        formatter={(value: string, entry: any) => (
-                          <span className="text-xs font-medium text-stone-700 tabular-nums">
-                            {value}: {entry?.payload?.cantidad ?? 0}
-                          </span>
-                        )}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
+                        data={dataPuestoAprobado.porPuesto}
+                        margin={{ top: 10, right: 56, left: 10, bottom: 10 }}
+                      >
+                        <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f0f0f0" />
+                        <XAxis
+                          type="number"
+                          domain={[0, 100]}
+                          unit="%"
+                          stroke="#78716c"
+                          fontSize={11}
+                        />
+                        <YAxis
+                          dataKey="puesto"
+                          type="category"
+                          stroke="#44403c"
+                          fontSize={11}
+                          fontWeight={500}
+                          width={165}
+                          tickFormatter={(val: string) =>
+                            val.length > 24 ? `${val.slice(0, 22)}...` : val
+                          }
+                        />
+                        <Tooltip
+                          formatter={(val: any, _name: any, item: any) => [
+                            `${val}% (${item.payload.aprobados}/${item.payload.total} operarios aprobaron)`,
+                            'Aprobación por Puesto'
+                          ]}
+                          contentStyle={{
+                            backgroundColor: '#ffffff',
+                            borderRadius: '8px',
+                            border: '1px solid #e7e5e4',
+                            fontSize: '12px'
+                          }}
+                        />
+                        <Bar dataKey="porcentaje" name="% Aprobado" radius={[0, 4, 4, 0]}>
+                          {dataPuestoAprobado.porPuesto.map((entry, idx) => (
+                            <Cell
+                              key={`aprob-bar-cell-${idx}`}
+                              fill={
+                                entry.porcentaje >= 80
+                                  ? '#059669'
+                                  : entry.porcentaje >= 50
+                                  ? '#d97706'
+                                  : '#e11d48'
+                              }
+                            />
+                          ))}
+                          <LabelList
+                            dataKey="porcentaje"
+                            position="right"
+                            formatter={(val: any) => `${val}%`}
+                            fill="#292524"
+                            fontWeight="bold"
+                            fontSize={11}
+                          />
+                        </Bar>
+                      </BarChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={dataPuestoAprobado.items}
+                          dataKey="cantidad"
+                          nameKey="estado"
+                          cx="42%"
+                          cy="50%"
+                          innerRadius={52}
+                          outerRadius={92}
+                          paddingAngle={3}
+                          label={({ percent }) =>
+                            percent > 0.03 ? `${Math.round(percent * 100)}%` : ''
+                          }
+                          labelLine={false}
+                        >
+                          {dataPuestoAprobado.items.map((entry, idx) => (
+                            <Cell key={`aprob-cell-${idx}`} fill={entry.color} />
+                          ))}
+                        </Pie>
+                        <Tooltip
+                          formatter={(val: any, _name: any, item: any) => [
+                            `${val} puestos (${item.payload.porcentaje}%)`,
+                            item.payload.estado
+                          ]}
+                          contentStyle={{
+                            backgroundColor: '#ffffff',
+                            borderRadius: '8px',
+                            border: '1px solid #e7e5e4',
+                            fontSize: '12px'
+                          }}
+                        />
+                        <Legend
+                          layout="vertical"
+                          align="right"
+                          verticalAlign="middle"
+                          iconType="circle"
+                          iconSize={10}
+                          formatter={(value: string, entry: any) => (
+                            <span className="text-xs font-medium text-stone-700 tabular-nums">
+                              {value}: {entry?.payload?.cantidad ?? 0}
+                            </span>
+                          )}
+                        />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  )
                 ) : (
                   <div className="h-full flex items-center justify-center text-xs text-stone-400">
                     No hay registros para los filtros seleccionados
@@ -755,7 +893,7 @@ export const DestrezasView: React.FC<DestrezasViewProps> = ({ destrezas }) => {
           <div className="px-4 py-2.5 bg-stone-50 border-t border-stone-100 text-[11px] text-stone-500 flex items-center justify-between tabular-nums">
             <span className="flex items-center gap-1.5">
               <Info className="w-3.5 h-3.5 text-stone-400 shrink-0" />
-              Distribución de intentos aprobados (Sí) vs. no aprobados (No).
+              Calculado por puesto evaluado por operario (sin duplicar intentos).
             </span>
             <span className="font-semibold text-stone-700">
               Sí: {dataPuestoAprobado.siCount} / No: {dataPuestoAprobado.noCount}
